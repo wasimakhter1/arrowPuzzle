@@ -1,0 +1,6 @@
+{
+  "name": "Arrow Puzzle",
+  "description": "An engaging directional arrow escape puzzle game with progressive levels, daily challenges, and achievements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
