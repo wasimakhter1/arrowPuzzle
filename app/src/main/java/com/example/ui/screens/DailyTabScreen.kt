@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,7 @@ import java.util.Locale
 fun DailyTabScreen(
   dailyChallenges: Map<String, DailyChallengeEntity>,
   onPlayDaily: (dateKey: String, displayTitle: String) -> Unit,
+  onPrewarmDaily: (dateKey: String, displayTitle: String) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   val boardColors = LocalArrowBoardColors.current
@@ -98,6 +100,10 @@ fun DailyTabScreen(
   val selectedDateKey = "%s%02d".format(monthPrefix, selectedDay)
   val selectedTitle = "$monthNameOnly $selectedDay"
   val isSelectedCompleted = dailyChallenges[selectedDateKey]?.completed == true
+
+  LaunchedEffect(selectedDateKey) {
+    onPrewarmDaily(selectedDateKey, selectedTitle)
+  }
 
   Column(
     modifier = modifier

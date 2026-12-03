@@ -40,13 +40,45 @@ object PuzzleGenerator {
     BoardShape.HOURGLASS,
   )
 
+  private val DIR_PERMS: Array<Array<Direction>> = run {
+    val perms = ArrayList<Array<Direction>>(24)
+    val dirs = Direction.entries
+    for (a in dirs) for (b in dirs) if (b != a) for (c in dirs) if (c != a && c != b) for (d in dirs) {
+      if (d != a && d != b && d != c) perms.add(arrayOf(a, b, c, d))
+    }
+    perms.toTypedArray()
+  }
+
+  private val levelCache = java.util.concurrent.ConcurrentHashMap<Int, PuzzleLevel>()
+  private val dailyCache = java.util.concurrent.ConcurrentHashMap<String, PuzzleLevel>()
+
+  fun clearCaches() {
+    levelCache.clear()
+    dailyCache.clear()
+  }
+
+  fun prewarmLevel(levelNumber: Int) {
+    val safeLevel = levelNumber.coerceAtLeast(1)
+    if (!levelCache.containsKey(safeLevel)) {
+      generateLevel(safeLevel)
+    }
+  }
+
+  fun prewarmDailyChallenge(dateKey: String, displayTitle: String) {
+    if (!dailyCache.containsKey(dateKey)) {
+      generateDailyChallenge(dateKey, displayTitle)
+    }
+  }
+
   fun generateLevel(levelNumber: Int): PuzzleLevel {
-    return when (levelNumber) {
+    val safeLevel = levelNumber.coerceAtLeast(1)
+    levelCache[safeLevel]?.let { return it }
+    val generated = when (safeLevel) {
       1 -> createLevel1()
       2 -> createLevel2()
       else -> {
-        val spec = levelSpecFor(levelNumber)
-        val seed = levelNumber * 2654435761L + 1013904223L
+        val spec = levelSpecFor(safeLevel)
+        val seed = safeLevel * 2654435761L + 1013904223L
         val activeCells = spec.precomputedMask ?: buildShapeMask(spec.shape, spec.cols, spec.rows)
         val arrows = generateSolvableArrows(
           cols = spec.cols,
@@ -61,18 +93,21 @@ object PuzzleGenerator {
           seed = seed,
         )
         PuzzleLevel(
-          levelNumber = levelNumber,
+          levelNumber = safeLevel,
           cols = spec.cols,
           rows = spec.rows,
           arrows = arrows,
           difficulty = spec.difficulty,
           isDailyChallenge = false,
-          displayTitle = "Level $levelNumber",
+          displayTitle = "Level $safeLevel",
           activeCells = if (spec.shape == BoardShape.RECTANGLE) null else activeCells,
           shapeName = if (spec.shape == BoardShape.RECTANGLE) null else spec.shape.label,
         )
       }
     }
+    if (levelCache.size >= 18) levelCache.clear()
+    levelCache[safeLevel] = generated
+    return generated
   }
 
   private fun levelSpecFor(levelNumber: Int): LevelSpec {
@@ -187,9 +222,12 @@ object PuzzleGenerator {
   }
 
   fun generateDailyChallenge(dateKey: String, displayTitle: String): PuzzleLevel {
+    dailyCache[dateKey]?.let { cached ->
+      return if (cached.displayTitle == displayTitle) cached else cached.copy(displayTitle = displayTitle)
+    }
     val hash = dateKey.fold(1125899906842597L) { acc, c -> acc * 31L + c.code }
     val dayOfMonth = dateKey.substringAfterLast("-").toIntOrNull() ?: 1
-    // Daily Challenges are always BRUTALLY HARD (Expert) with large shaped & deeply locked boards
+    // Daily Challenges are always Expert with large shaped & deeply locked 1-3 way boards
     val shape = when (dayOfMonth % 6) {
       0 -> BoardShape.TROPHY
       1 -> BoardShape.HEART
@@ -198,20 +236,20 @@ object PuzzleGenerator {
       4 -> BoardShape.DIAMOND
       else -> BoardShape.RECTANGLE
     }
-    val (cols, rows, activeCells) = dimensionsForActiveTarget(shape, 820)
+    val (cols, rows, activeCells) = dimensionsForActiveTarget(shape, 660)
     val arrows = generateSolvableArrows(
       cols = cols,
       rows = rows,
       activeMask = activeCells,
       minLen = 5,
-      maxLen = 36,
+      maxLen = 32,
       bendProbability = 0.94f,
       targetFill = 0.985f,
       dependencyWeight = 310,
       hardBias = 1.0f,
       seed = hash,
     )
-    return PuzzleLevel(
+    val generated = PuzzleLevel(
       levelNumber = dayOfMonth,
       cols = cols,
       rows = rows,
@@ -223,6 +261,9 @@ object PuzzleGenerator {
       activeCells = if (shape == BoardShape.RECTANGLE) null else activeCells,
       shapeName = if (shape == BoardShape.RECTANGLE) null else shape.label,
     )
+    if (dailyCache.size >= 18) dailyCache.clear()
+    dailyCache[dateKey] = generated
+    return generated
   }
 
   private fun buildShapeMask(shape: BoardShape, cols: Int, rows: Int): Set<GridPoint> {
@@ -387,23 +428,36 @@ object PuzzleGenerator {
   }
 
   fun canSolveAll(arrows: List<Arrow>, cols: Int, rows: Int): Boolean {
-    val remaining = arrows.toMutableList()
-    while (remaining.isNotEmpty()) {
-      val nextIdx = remaining.indexOfFirst { findFirstObstacle(it, remaining, cols, rows) == null }
-      if (nextIdx == -1) return false
-      remaining.removeAt(nextIdx)
+    if (arrows.isEmpty()) return false
+    return analyzeComplexity(arrows, cols, rows).fullySolvable
+  }
+
+  fun isValidArrowGeometry(arrows: List<Arrow>, cols: Int, rows: Int): Boolean {
+    if (arrows.isEmpty()) return false
+    val seen = HashSet<GridPoint>(arrows.size * 6)
+    for (arrow in arrows) {
+      val cells = arrow.cells
+      if (cells.size < 2) return false
+      for (i in cells.indices) {
+        val c = cells[i]
+        if (c.x !in 0 until cols || c.y !in 0 until rows) return false
+        if (!seen.add(c)) return false
+        if (i > 0 && gridDistance(cells[i - 1], c) != 1) return false
+      }
+      val expectedDir = directionBetween(cells[cells.size - 2], cells.last())
+      if (arrow.direction != expectedDir) return false
     }
     return true
   }
 
   private fun createLevel1(): PuzzleLevel {
-    // Compact 4x4 tutorial where only 1 arrow is initially clear, teaching real dependency chains
+    // Compact 4x4 tutorial where only 1 arrow is initially clear and every arrow matches its head direction
     val arrows = listOf(
       Arrow(1, listOf(GridPoint(1, 2), GridPoint(2, 2), GridPoint(2, 1), GridPoint(1, 1)), Direction.LEFT),
       Arrow(2, listOf(GridPoint(0, 2), GridPoint(0, 1)), Direction.UP),
-      Arrow(3, listOf(GridPoint(0, 3), GridPoint(1, 3), GridPoint(2, 3)), Direction.RIGHT),
-      Arrow(4, listOf(GridPoint(0, 0), GridPoint(1, 0), GridPoint(2, 0), GridPoint(3, 0)), Direction.DOWN),
-      Arrow(5, listOf(GridPoint(3, 1), GridPoint(3, 2), GridPoint(3, 3)), Direction.DOWN),
+      Arrow(3, listOf(GridPoint(0, 0), GridPoint(1, 0), GridPoint(2, 0)), Direction.RIGHT),
+      Arrow(4, listOf(GridPoint(3, 0), GridPoint(3, 1), GridPoint(3, 2)), Direction.DOWN),
+      Arrow(5, listOf(GridPoint(0, 3), GridPoint(1, 3), GridPoint(2, 3), GridPoint(3, 3)), Direction.RIGHT),
     )
     return PuzzleLevel(
       levelNumber = 1,
@@ -449,12 +503,15 @@ object PuzzleGenerator {
     val maxWaveSize: Int = 0,
     val wavesAbove3: Int = 0,
     val wavesAbove4: Int = 0,
+    val seqMaxFree: Int = 0,
+    val seqStepsAbove3: Int = 0,
   )
 
   fun analyzeComplexity(arrows: List<Arrow>, cols: Int, rows: Int): PuzzleComplexityMetrics {
     if (arrows.isEmpty()) return PuzzleComplexityMetrics(0, 0, 0, 0, 1f, false)
+    val n = arrows.size
     val ownerGrid = Array(cols) { IntArray(rows) { -1 } }
-    for (i in arrows.indices) {
+    for (i in 0 until n) {
       for (c in arrows[i].cells) {
         if (c.x in 0 until cols && c.y in 0 until rows) {
           ownerGrid[c.x][c.y] = i
@@ -462,47 +519,94 @@ object PuzzleGenerator {
       }
     }
 
-    val removed = BooleanArray(arrows.size)
-    var remainingCount = arrows.size
+    val dependentsOf = Array(n) { ArrayList<Int>(4) }
+    val remBlockers = IntArray(n)
+    val seenStamp = IntArray(n) { -1 }
+
+    for (i in 0 until n) {
+      val arrow = arrows[i]
+      var cur = arrow.head + arrow.direction
+      var blockerCount = 0
+      while (cur.x in 0 until cols && cur.y in 0 until rows) {
+        val occ = ownerGrid[cur.x][cur.y]
+        if (occ != -1 && seenStamp[occ] != i) {
+          seenStamp[occ] = i
+          if (occ == i) {
+            blockerCount++
+          } else {
+            dependentsOf[occ].add(i)
+            blockerCount++
+          }
+        }
+        cur += arrow.direction
+      }
+      remBlockers[i] = blockerCount
+    }
+
+    // 1) Batched wave analysis
+    val waveRem = remBlockers.copyOf()
+    var currentWave = ArrayList<Int>(8)
+    for (i in 0 until n) {
+      if (waveRem[i] == 0) currentWave.add(i)
+    }
+    val initialFreeCount = currentWave.size
+    var removedCount = 0
     var waveCount = 0
-    var initialFreeCount = -1
     var maxWaveSize = 0
     var wavesAbove3 = 0
     var wavesAbove4 = 0
 
-    while (remainingCount > 0) {
-      val freeThisWave = ArrayList<Int>()
-      for (i in arrows.indices) {
-        if (removed[i]) continue
-        val arrow = arrows[i]
-        var cur = arrow.head + arrow.direction
-        var blocked = false
-        while (cur.x in 0 until cols && cur.y in 0 until rows) {
-          val occ = ownerGrid[cur.x][cur.y]
-          if (occ != -1 && !removed[occ]) {
-            blocked = true
-            break
-          }
-          cur += arrow.direction
-        }
-        if (!blocked) {
-          freeThisWave.add(i)
-        }
-      }
-      if (initialFreeCount == -1) {
-        initialFreeCount = freeThisWave.size
-      }
-      if (freeThisWave.isEmpty()) {
-        break
-      }
-      if (freeThisWave.size > maxWaveSize) maxWaveSize = freeThisWave.size
-      if (freeThisWave.size > 3) wavesAbove3++
-      if (freeThisWave.size > 4) wavesAbove4++
-      for (idx in freeThisWave) {
-        removed[idx] = true
-        remainingCount--
-      }
+    while (currentWave.isNotEmpty()) {
+      if (currentWave.size > maxWaveSize) maxWaveSize = currentWave.size
+      if (currentWave.size > 3) wavesAbove3++
+      if (currentWave.size > 4) wavesAbove4++
+      removedCount += currentWave.size
       waveCount++
+      val nextWave = ArrayList<Int>(8)
+      for (u in currentWave) {
+        for (dep in dependentsOf[u]) {
+          waveRem[dep]--
+          if (waveRem[dep] == 0) nextWave.add(dep)
+        }
+      }
+      currentWave = nextWave
+    }
+
+    // 2) Sequential 1-by-1 worst-case simulation: when user passes one free arrow, how many ways stay free?
+    val freeSeq = ArrayList<Int>(16)
+    for (i in 0 until n) {
+      if (remBlockers[i] == 0) freeSeq.add(i)
+    }
+    var seqMaxFree = freeSeq.size
+    var seqStepsAbove3 = if (freeSeq.size > 3) 1 else 0
+
+    while (freeSeq.isNotEmpty()) {
+      var pickPos = 0
+      if (freeSeq.size > 1) {
+        var bestUnlock = -1
+        for (p in freeSeq.indices) {
+          val candIdx = freeSeq[p]
+          var unlocks = 0
+          for (dep in dependentsOf[candIdx]) {
+            if (remBlockers[dep] == 1) unlocks++
+          }
+          if (unlocks > bestUnlock) {
+            bestUnlock = unlocks
+            pickPos = p
+          }
+        }
+      }
+      val chosen = freeSeq[pickPos]
+      freeSeq[pickPos] = freeSeq[freeSeq.lastIndex]
+      freeSeq.removeAt(freeSeq.lastIndex)
+      for (dep in dependentsOf[chosen]) {
+        remBlockers[dep]--
+        if (remBlockers[dep] == 0) {
+          freeSeq.add(dep)
+        }
+      }
+      if (freeSeq.size > seqMaxFree) seqMaxFree = freeSeq.size
+      if (freeSeq.size > 3) seqStepsAbove3++
     }
 
     var totalBends = 0
@@ -523,18 +627,20 @@ object PuzzleGenerator {
         }
       }
     }
-    val maxDirShare = (dirCounts.maxOrNull() ?: 0).toFloat() / arrows.size.toFloat()
+    val maxDirShare = (dirCounts.maxOrNull() ?: 0).toFloat() / n.toFloat()
 
     return PuzzleComplexityMetrics(
-      initialFreeCount = initialFreeCount.coerceAtLeast(0),
+      initialFreeCount = initialFreeCount,
       waveCount = waveCount,
       totalBends = totalBends,
       shortStubCount = shortStubCount,
       maxDirShare = maxDirShare,
-      fullySolvable = remainingCount == 0,
+      fullySolvable = removedCount == n,
       maxWaveSize = maxWaveSize,
       wavesAbove3 = wavesAbove3,
       wavesAbove4 = wavesAbove4,
+      seqMaxFree = seqMaxFree,
+      seqStepsAbove3 = seqStepsAbove3,
     )
   }
 
@@ -551,57 +657,137 @@ object PuzzleGenerator {
 
   private fun bottleneckCost(m: PuzzleComplexityMetrics): Long {
     val initOver3 = (m.initialFreeCount - 3).coerceAtLeast(0).toLong()
+    val seqOver3 = (m.seqMaxFree - 3).coerceAtLeast(0).toLong()
+    val waveOver3 = (m.maxWaveSize - 3).coerceAtLeast(0).toLong()
     val initOver2 = (m.initialFreeCount - 2).coerceAtLeast(0).toLong()
     val initOver1 = (m.initialFreeCount - 1).coerceAtLeast(0).toLong()
-    val waveOver4 = (m.maxWaveSize - 4).coerceAtLeast(0).toLong()
-    return initOver3 * 1_000_000L +
-      m.wavesAbove4 * 250_000L +
-      waveOver4 * 120_000L +
-      m.wavesAbove3 * 15_000L +
+    return initOver3 * 2_000_000L +
+      seqOver3 * 1_500_000L +
+      m.seqStepsAbove3 * 120_000L +
+      m.wavesAbove4 * 150_000L +
+      waveOver3 * 40_000L +
+      m.wavesAbove3 * 8_000L +
       initOver2 * 8_000L +
       initOver1 * 1_500L -
       m.waveCount * 40L
   }
 
   private fun collectBottleneckCandidateIndices(arrows: List<Arrow>, cols: Int, rows: Int): List<Int> {
+    val n = arrows.size
     val ownerGrid = Array(cols) { IntArray(rows) { -1 } }
-    for (i in arrows.indices) {
+    for (i in 0 until n) {
       for (c in arrows[i].cells) {
         if (c.x in 0 until cols && c.y in 0 until rows) {
           ownerGrid[c.x][c.y] = i
         }
       }
     }
-    val removed = BooleanArray(arrows.size)
-    var remainingCount = arrows.size
-    val targets = LinkedHashSet<Int>()
-    var waveIdx = 0
-    while (remainingCount > 0) {
-      val freeThisWave = ArrayList<Int>()
-      for (i in arrows.indices) {
-        if (removed[i]) continue
-        val a = arrows[i]
-        var cur = a.head + a.direction
-        var blocked = false
-        while (cur.x in 0 until cols && cur.y in 0 until rows) {
-          val occ = ownerGrid[cur.x][cur.y]
-          if (occ != -1 && !removed[occ]) {
-            blocked = true
-            break
+    val dependentsOf = Array(n) { ArrayList<Int>(4) }
+    val remBlockers = IntArray(n)
+    val seenStamp = IntArray(n) { -1 }
+    for (i in 0 until n) {
+      val a = arrows[i]
+      var cur = a.head + a.direction
+      var blockerCount = 0
+      while (cur.x in 0 until cols && cur.y in 0 until rows) {
+        val occ = ownerGrid[cur.x][cur.y]
+        if (occ != -1 && seenStamp[occ] != i) {
+          seenStamp[occ] = i
+          if (occ == i) {
+            blockerCount++
+          } else {
+            dependentsOf[occ].add(i)
+            blockerCount++
           }
-          cur += a.direction
         }
-        if (!blocked) freeThisWave.add(i)
+        cur += a.direction
       }
-      if (freeThisWave.isEmpty()) break
-      if ((waveIdx == 0 && freeThisWave.size > 2) || freeThisWave.size > 3) {
-        targets.addAll(freeThisWave)
+      remBlockers[i] = blockerCount
+    }
+
+    val targets = LinkedHashSet<Int>()
+    val waveRem = remBlockers.copyOf()
+    // 1) Sequential 1-by-1 simulation across ENTIRE board to catch both peak spikes and earliest >3 steps
+    val freeSeq = ArrayList<Int>(16)
+    for (i in 0 until n) if (remBlockers[i] == 0) freeSeq.add(i)
+    val initialSeqTargets = if (freeSeq.size >= 3) freeSeq.toList() else emptyList()
+
+    var maxSeenSeq = freeSeq.size
+    val peakTargets = LinkedHashSet<Int>()
+    val earlyTargets = LinkedHashSet<Int>()
+    var earlySteps = 0
+
+    while (freeSeq.isNotEmpty()) {
+      var pickPos = 0
+      if (freeSeq.size > 1) {
+        var bestUnlock = -1
+        for (p in freeSeq.indices) {
+          var unlocks = 0
+          for (dep in dependentsOf[freeSeq[p]]) {
+            if (remBlockers[dep] == 1) unlocks++
+          }
+          if (unlocks > bestUnlock) {
+            bestUnlock = unlocks
+            pickPos = p
+          }
+        }
       }
-      for (idx in freeThisWave) {
-        removed[idx] = true
-        remainingCount--
+      val chosen = freeSeq[pickPos]
+      freeSeq[pickPos] = freeSeq[freeSeq.lastIndex]
+      freeSeq.removeAt(freeSeq.lastIndex)
+      val unlockedHere = ArrayList<Int>(4)
+      for (dep in dependentsOf[chosen]) {
+        remBlockers[dep]--
+        if (remBlockers[dep] == 0) {
+          freeSeq.add(dep)
+          unlockedHere.add(dep)
+        }
       }
-      waveIdx++
+      if (freeSeq.size > 3) {
+        if (freeSeq.size > maxSeenSeq) {
+          maxSeenSeq = freeSeq.size
+          peakTargets.clear()
+        }
+        if (freeSeq.size >= (maxSeenSeq - 1).coerceAtLeast(4) && peakTargets.size < 18) {
+          for (u in unlockedHere) peakTargets.add(u)
+          for (f in freeSeq) peakTargets.add(f)
+          peakTargets.add(chosen)
+        }
+        if (earlySteps < 3 && earlyTargets.size < 14) {
+          earlySteps++
+          for (u in unlockedHere) earlyTargets.add(u)
+          for (f in freeSeq) earlyTargets.add(f)
+          earlyTargets.add(chosen)
+        }
+      }
+    }
+
+    targets.addAll(initialSeqTargets)
+    targets.addAll(peakTargets)
+    targets.addAll(earlyTargets)
+
+    // 2) Also include wave bottlenecks if room remains
+    if (targets.size < 24) {
+      var currentWave = ArrayList<Int>(8)
+      for (i in 0 until n) if (waveRem[i] == 0) currentWave.add(i)
+      var waveIdx = 0
+      while (currentWave.isNotEmpty() && targets.size < 22) {
+        if ((waveIdx == 0 && currentWave.size > 2) || currentWave.size > 3) {
+          for (w in currentWave) {
+            targets.add(w)
+            if (targets.size >= 22) break
+          }
+        }
+        val nextWave = ArrayList<Int>(8)
+        for (u in currentWave) {
+          for (dep in dependentsOf[u]) {
+            waveRem[dep]--
+            if (waveRem[dep] == 0) nextWave.add(dep)
+          }
+        }
+        currentWave = nextWave
+        waveIdx++
+      }
     }
     return targets.toList()
   }
@@ -615,27 +801,26 @@ object PuzzleGenerator {
     if (arrows.size <= 4) return arrows
     val current = arrows.toMutableList()
     var metrics = analyzeComplexity(current, cols, rows)
-    if (!metrics.fullySolvable || (metrics.initialFreeCount <= 2 && metrics.wavesAbove3 == 0)) {
+    if (!metrics.fullySolvable || (metrics.initialFreeCount <= 2 && metrics.seqMaxFree <= 3 && metrics.wavesAbove3 == 0)) {
       return current
     }
     var currentCost = bottleneckCost(metrics)
 
     val rng = Random(seed xor 0x5A5A5A5AL)
-    for (pass in 0 until 5) {
-      if (metrics.initialFreeCount <= 2 && metrics.wavesAbove3 == 0) break
+    for (pass in 0 until 40) {
+      if (metrics.initialFreeCount <= 2 && metrics.seqMaxFree <= 3) break
       val ownerGrid = Array(cols) { IntArray(rows) { -1 } }
       for (i in current.indices) {
         for (c in current[i].cells) ownerGrid[c.x][c.y] = i
       }
       val candidates = collectBottleneckCandidateIndices(current, cols, rows)
-        .sortedBy { current[it].cells.size }
+        .take(24)
         .toMutableList()
       if (candidates.isEmpty()) break
-      candidates.shuffle(rng)
 
       var improvedPass = false
       for (idx in candidates) {
-        if (metrics.initialFreeCount <= 2 && metrics.wavesAbove3 == 0) break
+        if (metrics.initialFreeCount <= 2 && metrics.seqMaxFree <= 3) break
         val orig = current[idx]
         if (orig.cells.size < 2) continue
         val reversedCells = orig.cells.reversed()
@@ -659,7 +844,7 @@ object PuzzleGenerator {
           val nextMetrics = analyzeComplexity(current, cols, rows)
           val nextCost = bottleneckCost(nextMetrics)
           if (nextMetrics.fullySolvable &&
-            (nextMetrics.maxDirShare <= 0.40f || nextMetrics.maxDirShare <= metrics.maxDirShare) &&
+            (nextMetrics.maxDirShare <= 0.41f || nextMetrics.maxDirShare <= metrics.maxDirShare) &&
             nextCost < currentCost
           ) {
             metrics = nextMetrics
@@ -667,18 +852,16 @@ object PuzzleGenerator {
             improvedPass = true
             flipOrPairAccepted = true
           } else {
-            // Try pair-flip with one of the blocking arrows in flipped's path to break cycles
-            for (bIdx in hitIndices) {
+            for (bIdx in hitIndices.take(3)) {
               val origB = current[bIdx]
               if (origB.cells.size < 2) continue
               val revB = origB.cells.reversed()
               val dirB = directionBetween(revB[revB.size - 2], revB.last())
-              val flippedB = origB.copy(cells = revB, direction = dirB)
-              current[bIdx] = flippedB
+              current[bIdx] = origB.copy(cells = revB, direction = dirB)
               val pairMetrics = analyzeComplexity(current, cols, rows)
               val pairCost = bottleneckCost(pairMetrics)
               if (pairMetrics.fullySolvable &&
-                (pairMetrics.maxDirShare <= 0.40f || pairMetrics.maxDirShare <= metrics.maxDirShare) &&
+                (pairMetrics.maxDirShare <= 0.41f || pairMetrics.maxDirShare <= metrics.maxDirShare) &&
                 pairCost < currentCost
               ) {
                 metrics = pairMetrics
@@ -696,52 +879,38 @@ object PuzzleGenerator {
           }
         }
 
-        if (!flipOrPairAccepted) {
-          // Try alternative Hamiltonian paths within orig's own cell footprint (even if reversed missed obstacles)
+        if (!flipOrPairAccepted && (metrics.initialFreeCount > 3 || metrics.seqMaxFree > 3) && orig.cells.size in 3..10) {
           var repathAccepted = false
-          if (orig.cells.size in 3..9) {
-            val repaths = findFootprintPaths(orig.cells, maxPaths = 24)
-            for (rpCells in repaths) {
-              if (rpCells == orig.cells || rpCells == reversedCells) continue
-              val rpDir = directionBetween(rpCells[rpCells.size - 2], rpCells.last())
-              val rpHead = rpCells.last()
-              var rpCur = rpHead + rpDir
-              var rpHits = false
-              while (rpCur.x in 0 until cols && rpCur.y in 0 until rows) {
-                if (ownerGrid[rpCur.x][rpCur.y] != -1) {
-                  rpHits = true
-                  break
-                }
-                rpCur += rpDir
-              }
-              if (!rpHits) continue
-              val rpArrow = orig.copy(cells = rpCells, direction = rpDir)
-              current[idx] = rpArrow
-              val rpMetrics = analyzeComplexity(current, cols, rows)
-              val rpCost = bottleneckCost(rpMetrics)
-              if (rpMetrics.fullySolvable &&
-                (rpMetrics.maxDirShare <= 0.40f || rpMetrics.maxDirShare <= metrics.maxDirShare) &&
-                rpCost < currentCost
-              ) {
-                metrics = rpMetrics
-                currentCost = rpCost
-                improvedPass = true
-                repathAccepted = true
-                break
-              }
+          val repaths = findLockingFootprintPaths(orig.cells, ownerGrid, idx, cols, rows, maxPaths = 8)
+          for (rpCells in repaths) {
+            if (rpCells == orig.cells || rpCells == reversedCells) continue
+            val rpDir = directionBetween(rpCells[rpCells.size - 2], rpCells.last())
+            current[idx] = orig.copy(cells = rpCells, direction = rpDir)
+            val rpMetrics = analyzeComplexity(current, cols, rows)
+            val rpCost = bottleneckCost(rpMetrics)
+            if (rpMetrics.fullySolvable &&
+              (rpMetrics.maxDirShare <= 0.41f || rpMetrics.maxDirShare <= metrics.maxDirShare) &&
+              rpCost < currentCost
+            ) {
+              metrics = rpMetrics
+              currentCost = rpCost
+              improvedPass = true
+              repathAccepted = true
+              break
             }
           }
           if (!repathAccepted) {
             current[idx] = orig
           }
         }
+        if (improvedPass) break
       }
       if (!improvedPass) break
     }
 
-    // If any bottleneck (>3 free at start or >4 in any wave) remains, fold small stubs into adjacent locked arrows
+    // If initial > 3 or sequential > 3 remains, fold offending arrows into adjacent arrows
     var mergePass = 0
-    while ((metrics.initialFreeCount > 3 || metrics.maxWaveSize > 4) && mergePass < 4) {
+    while ((metrics.initialFreeCount > 3 || metrics.seqMaxFree > 3) && mergePass < 14) {
       mergePass++
       val ownerGrid = Array(cols) { IntArray(rows) { -1 } }
       for (i in current.indices) {
@@ -749,11 +918,12 @@ object PuzzleGenerator {
       }
       val candidates = collectBottleneckCandidateIndices(current, cols, rows)
         .sortedBy { current[it].cells.size }
+        .take(16)
       var mergedAny = false
       for (idx in candidates) {
-        if (metrics.initialFreeCount <= 3 && metrics.maxWaveSize <= 4) break
+        if (metrics.initialFreeCount <= 3 && metrics.seqMaxFree <= 3) break
         val orig = current[idx]
-        if (orig.cells.size > 12) continue
+        if (orig.cells.size > 14) continue
 
         val neighborIndices = LinkedHashSet<Int>()
         for (c in orig.cells) {
@@ -784,7 +954,7 @@ object PuzzleGenerator {
             val trialMetrics = analyzeComplexity(trial, cols, rows)
             val trialCost = bottleneckCost(trialMetrics)
             if (trialMetrics.fullySolvable &&
-              (trialMetrics.maxDirShare <= 0.40f || trialMetrics.maxDirShare <= metrics.maxDirShare) &&
+              (trialMetrics.maxDirShare <= 0.41f || trialMetrics.maxDirShare <= metrics.maxDirShare) &&
               trialCost < currentCost
             ) {
               current.clear()
@@ -806,41 +976,68 @@ object PuzzleGenerator {
     return current.mapIndexed { index, arrow -> arrow.copy(id = index + 1) }
   }
 
-  private fun findFootprintPaths(cells: List<GridPoint>, maxPaths: Int): List<List<GridPoint>> {
+  private fun findLockingFootprintPaths(
+    cells: List<GridPoint>,
+    ownerGrid: Array<IntArray>,
+    selfIdx: Int,
+    cols: Int,
+    rows: Int,
+    maxPaths: Int,
+  ): List<List<GridPoint>> {
     val n = cells.size
     if (n < 2) return emptyList()
     val pointSet = cells.toHashSet()
     val results = ArrayList<List<GridPoint>>(maxPaths)
     val used = HashSet<GridPoint>(n * 2)
-    val path = ArrayList<GridPoint>(n)
+    val revPath = ArrayList<GridPoint>(n)
     var steps = 0
 
-    fun dfs(cur: GridPoint) {
-      if (results.size >= maxPaths || steps >= 600) return
+    fun dfsBack(cur: GridPoint) {
+      if (results.size >= maxPaths || steps >= 240) return
       steps++
-      if (path.size == n) {
-        results.add(path.toList())
+      if (revPath.size == n) {
+        results.add(revPath.reversed())
         return
       }
       for (d in Direction.entries) {
         val nxt = cur + d
         if (nxt in pointSet && nxt !in used) {
           used.add(nxt)
-          path.add(nxt)
-          dfs(nxt)
-          path.removeAt(path.lastIndex)
+          revPath.add(nxt)
+          dfsBack(nxt)
+          revPath.removeAt(revPath.lastIndex)
           used.remove(nxt)
-          if (results.size >= maxPaths || steps >= 600) return
+          if (results.size >= maxPaths || steps >= 240) return
         }
       }
     }
 
-    for (start in cells) {
-      used.clear()
-      path.clear()
-      used.add(start)
-      path.add(start)
-      dfs(start)
+    for (endCell in cells) {
+      for (d in Direction.entries) {
+        val neck = endCell + d.opposite()
+        if (neck !in pointSet) continue
+        // Only explore (endCell, d) whose forward ray actually hits another arrow on the board
+        var rayCur = endCell + d
+        var hitsOther = false
+        while (rayCur.x in 0 until cols && rayCur.y in 0 until rows) {
+          val occ = ownerGrid[rayCur.x][rayCur.y]
+          if (occ != -1 && occ != selfIdx) {
+            hitsOther = true
+            break
+          }
+          rayCur += d
+        }
+        if (!hitsOther) continue
+
+        used.clear()
+        revPath.clear()
+        used.add(endCell)
+        used.add(neck)
+        revPath.add(endCell)
+        revPath.add(neck)
+        dfsBack(neck)
+        if (results.size >= maxPaths) break
+      }
       if (results.size >= maxPaths) break
     }
     return results
@@ -848,26 +1045,32 @@ object PuzzleGenerator {
 
   private fun buildMergeOptions(orig: Arrow, nbr: Arrow): List<List<GridPoint>> {
     val options = ArrayList<List<GridPoint>>(8)
-    // Option 1: Attach orig onto nbr.tail (keeping nbr's head & direction intact)
+    // Option 1: Attach orig onto nbr.tail or nbr.head
     if (gridDistance(orig.head, nbr.tail) == 1) {
       options.add(orig.cells + nbr.cells)
     }
     if (gridDistance(orig.tail, nbr.tail) == 1) {
       options.add(orig.cells.reversed() + nbr.cells)
     }
-    // Option 2: Splice 2-cell orig into a consecutive segment of nbr
-    if (orig.cells.size == 2 && nbr.cells.size >= 2) {
-      val a = orig.cells[0]
-      val b = orig.cells[1]
-      for (i in 0 until nbr.cells.size - 1) {
+    if (gridDistance(orig.tail, nbr.head) == 1) {
+      options.add(nbr.cells + orig.cells)
+    }
+    if (gridDistance(orig.head, nbr.head) == 1) {
+      options.add(nbr.cells + orig.cells.reversed())
+    }
+    // Option 2: Splice ANY-length orig into a consecutive segment (c1, c2) of nbr (preserving nbr.head & direction)
+    if (nbr.cells.size >= 2 && orig.cells.size >= 2) {
+      val first = orig.cells.first()
+      val last = orig.cells.last()
+      for (i in 0 until (nbr.cells.size - 2).coerceAtLeast(0)) {
         val c1 = nbr.cells[i]
         val c2 = nbr.cells[i + 1]
-        if (gridDistance(c1, a) == 1 && gridDistance(b, c2) == 1) {
-          options.add(nbr.cells.subList(0, i + 1) + listOf(a, b) + nbr.cells.subList(i + 1, nbr.cells.size))
+        if (gridDistance(c1, first) == 1 && gridDistance(last, c2) == 1) {
+          options.add(nbr.cells.subList(0, i + 1) + orig.cells + nbr.cells.subList(i + 1, nbr.cells.size))
           break
         }
-        if (gridDistance(c1, b) == 1 && gridDistance(a, c2) == 1) {
-          options.add(nbr.cells.subList(0, i + 1) + listOf(b, a) + nbr.cells.subList(i + 1, nbr.cells.size))
+        if (gridDistance(c1, last) == 1 && gridDistance(first, c2) == 1) {
+          options.add(nbr.cells.subList(0, i + 1) + orig.cells.reversed() + nbr.cells.subList(i + 1, nbr.cells.size))
           break
         }
       }
@@ -925,9 +1128,8 @@ object PuzzleGenerator {
     val isIrregularShape = totalActive < cols * rows
     val minRequiredFill = if (isIrregularShape) (totalActive * 0.855f).toInt() else (totalActive * 0.895f).toInt()
     val tournamentSize = when {
-      totalActive <= 450 -> 10
-      totalActive <= 950 -> 10
-      else -> 6
+      totalActive <= 450 -> 5
+      else -> 4
     }
 
     var bestValidArrows: List<Arrow>? = null
@@ -937,12 +1139,12 @@ object PuzzleGenerator {
     var bestFallbackArrows: List<Arrow>? = null
     var bestFallbackFill = -1
 
-    val maxAttemptsWithSafety = tournamentSize + 8
+    val maxAttemptsWithSafety = tournamentSize + 2
     for (attempt in 0 until maxAttemptsWithSafety) {
-      if (attempt >= 3 && bestValidIsIdeal) break
-      if (attempt >= tournamentSize && bestMeetsStrictBottleneck) break
+      if ((attempt >= 1 || totalActive >= 400) && bestValidIsIdeal) break
+      if (attempt >= 3 && bestMeetsStrictBottleneck) break
       val inExtraSafety = attempt >= tournamentSize
-      val fallbackStage = !inExtraSafety && attempt >= tournamentSize - 2
+      val fallbackStage = !inExtraSafety && attempt == tournamentSize - 2
       val isFinalFallback = !inExtraSafety && attempt == tournamentSize - 1
       val attemptMinLen = when {
         isFinalFallback -> 2
@@ -987,15 +1189,21 @@ object PuzzleGenerator {
         val metrics = analyzeComplexity(candidate, cols, rows)
         val initPenalty = when {
           metrics.initialFreeCount <= 2 -> 0L
-          metrics.initialFreeCount == 3 -> 2_500L
-          metrics.initialFreeCount == 4 -> 18_000L
-          else -> 120_000L + (metrics.initialFreeCount - 4).toLong() * 35_000L
+          metrics.initialFreeCount == 3 -> 4_000L
+          metrics.initialFreeCount == 4 -> 180_000L
+          else -> 400_000L + (metrics.initialFreeCount - 4).toLong() * 60_000L
+        }
+        val seqPenalty = when {
+          metrics.seqMaxFree <= 2 -> 0L
+          metrics.seqMaxFree == 3 -> 1_000L
+          else -> 220_000L + metrics.seqStepsAbove3.toLong() * 35_000L +
+            (metrics.seqMaxFree - 3).toLong() * 45_000L
         }
         val wavePenalty = when {
           metrics.maxWaveSize <= 3 -> 0L
-          metrics.maxWaveSize == 4 -> 1_500L + metrics.wavesAbove3.toLong() * 1_200L
+          metrics.maxWaveSize == 4 -> 4_000L + metrics.wavesAbove3.toLong() * 1_500L
           else -> 90_000L + metrics.wavesAbove4.toLong() * 22_000L +
-            (metrics.maxWaveSize - 4).toLong() * 20_000L + metrics.wavesAbove3.toLong() * 1_200L
+            (metrics.maxWaveSize - 4).toLong() * 20_000L + metrics.wavesAbove3.toLong() * 1_500L
         }
         val balancePenalty = when {
           metrics.maxDirShare > 0.41f -> 800_000L + ((metrics.maxDirShare - 0.41f) * 500_000f).toLong()
@@ -1008,6 +1216,7 @@ object PuzzleGenerator {
             metrics.totalBends.toLong() * 6L -
             metrics.shortStubCount.toLong() * 30L -
             initPenalty -
+            seqPenalty -
             wavePenalty -
             balancePenalty
 
@@ -1015,13 +1224,14 @@ object PuzzleGenerator {
           bestComplexityScore = complexityScore
           bestValidArrows = candidate
           bestValidIsIdeal =
-            metrics.initialFreeCount <= 2 &&
-              metrics.maxWaveSize <= 3 &&
-              metrics.maxDirShare <= 0.36f
-          bestMeetsStrictBottleneck =
-            metrics.initialFreeCount <= 4 &&
+            metrics.initialFreeCount <= 3 &&
+              metrics.seqMaxFree <= 3 &&
               metrics.maxWaveSize <= 4 &&
-              metrics.maxDirShare <= 0.41f
+              metrics.maxDirShare <= 0.415f
+          bestMeetsStrictBottleneck =
+            metrics.initialFreeCount <= 3 &&
+              metrics.seqMaxFree <= 3 &&
+              metrics.maxDirShare <= 0.415f
         }
       }
     }
@@ -1065,6 +1275,99 @@ object PuzzleGenerator {
     }
     var filledCells = 0
     var unblockedCount = 0
+    var currentSeqMax = 0
+    val seqOwner = Array(cols) { IntArray(rows) { -1 } }
+    var seqCap = 128
+    var seqDeps = Array(seqCap) { ArrayList<Int>(4) }
+    var seqRem = IntArray(seqCap)
+    var seqStamp = IntArray(seqCap) { -1 }
+    val seqFree = ArrayList<Int>(16)
+
+    fun computeCurrentSeqMax(extraTailArrow: Arrow? = null, insertPos: Int = -1, insertArrow: Arrow? = null): Int {
+      val baseN = reverseOrderArrows.size
+      val n = baseN + (if (extraTailArrow != null) 1 else 0) + (if (insertArrow != null) 1 else 0)
+      if (n == 0) return 0
+      if (n > seqCap) {
+        seqCap = maxOf(seqCap * 2, n)
+        seqDeps = Array(seqCap) { ArrayList(4) }
+        seqRem = IntArray(seqCap)
+        seqStamp = IntArray(seqCap) { -1 }
+      }
+      // Forward order is reverse of reverseOrderArrows
+      fun arrowAtForward(fIdx: Int): Arrow {
+        if (extraTailArrow != null) {
+          return if (fIdx == 0) extraTailArrow else reverseOrderArrows[baseN - fIdx]
+        }
+        if (insertArrow != null) {
+          val revIdx = n - 1 - fIdx
+          return when {
+            revIdx < insertPos -> reverseOrderArrows[revIdx]
+            revIdx == insertPos -> insertArrow
+            else -> reverseOrderArrows[revIdx - 1]
+          }
+        }
+        return reverseOrderArrows[baseN - 1 - fIdx]
+      }
+
+      for (i in 0 until n) {
+        seqDeps[i].clear()
+        seqStamp[i] = -1
+        for (c in arrowAtForward(i).cells) {
+          seqOwner[c.x][c.y] = i
+        }
+      }
+      seqFree.clear()
+      for (i in 0 until n) {
+        val a = arrowAtForward(i)
+        var cur = a.head + a.direction
+        var blockerCount = 0
+        while (cur.x in 0 until cols && cur.y in 0 until rows) {
+          val occ = seqOwner[cur.x][cur.y]
+          if (occ != -1 && seqStamp[occ] != i) {
+            seqStamp[occ] = i
+            if (occ != i) seqDeps[occ].add(i)
+            blockerCount++
+          }
+          cur += a.direction
+        }
+        seqRem[i] = blockerCount
+        if (blockerCount == 0) seqFree.add(i)
+      }
+      for (i in 0 until n) {
+        for (c in arrowAtForward(i).cells) {
+          seqOwner[c.x][c.y] = -1
+        }
+      }
+
+      var maxFree = seqFree.size
+      var removed = 0
+      while (seqFree.isNotEmpty()) {
+        var pickPos = 0
+        if (seqFree.size > 1) {
+          var bestUnlock = -1
+          for (p in seqFree.indices) {
+            var unlocks = 0
+            for (dep in seqDeps[seqFree[p]]) {
+              if (seqRem[dep] == 1) unlocks++
+            }
+            if (unlocks > bestUnlock) {
+              bestUnlock = unlocks
+              pickPos = p
+            }
+          }
+        }
+        val chosen = seqFree[pickPos]
+        seqFree[pickPos] = seqFree[seqFree.lastIndex]
+        seqFree.removeAt(seqFree.lastIndex)
+        removed++
+        for (dep in seqDeps[chosen]) {
+          seqRem[dep]--
+          if (seqRem[dep] == 0) seqFree.add(dep)
+        }
+        if (seqFree.size > maxFree) maxFree = seqFree.size
+      }
+      return if (removed == n) maxFree else 999
+    }
 
     fun markWaitersBlockedAt(cell: GridPoint) {
       for (waiterIdx in rayWaiters[cell.x][cell.y]) {
@@ -1144,8 +1447,8 @@ object PuzzleGenerator {
     }
 
     fun canCellSafelyBelongToArrow(cell: GridPoint, ownerIdx: Int): Boolean {
-      for (laterIdx in (ownerIdx + 1) until reverseOrderArrows.size) {
-        if (cell in reverseRays[laterIdx]) return false
+      for (w in rayWaiters[cell.x][cell.y]) {
+        if (w > ownerIdx) return false
       }
       return true
     }
@@ -1188,23 +1491,32 @@ object PuzzleGenerator {
 
             if (bestIdx != -1) {
               val oldArrow = reverseOrderArrows[bestIdx]
-              if (bestIsHeadExt) {
-                reverseOrderArrows[bestIdx] = oldArrow.copy(cells = oldArrow.cells + gap)
-                reverseRays[bestIdx].remove(gap)
-                rayInfluence[gap.x][gap.y] = (rayInfluence[gap.x][gap.y] - 1).coerceAtLeast(0)
-                if (!isBlockedByLater[bestIdx]) {
-                  unblockedRayInfluence[gap.x][gap.y] = (unblockedRayInfluence[gap.x][gap.y] - 1).coerceAtLeast(0)
-                }
-                rayWaiters[gap.x][gap.y].remove(bestIdx)
-                headDirAt[oldArrow.head.x][oldArrow.head.y] = -1
-                headDirAt[gap.x][gap.y] = oldArrow.direction.ordinal
+              val newArrow = if (bestIsHeadExt) {
+                oldArrow.copy(cells = oldArrow.cells + gap)
               } else {
-                reverseOrderArrows[bestIdx] = oldArrow.copy(cells = listOf(gap) + oldArrow.cells)
+                oldArrow.copy(cells = listOf(gap) + oldArrow.cells)
               }
-              occupiedByOrder[x][y] = bestIdx
-              markWaitersBlockedAt(gap)
-              filledCells++
-              absorbedAny = true
+              reverseOrderArrows[bestIdx] = newArrow
+              val nextSeq = if (hardBias >= 0.20f) computeCurrentSeqMax() else 0
+              if (hardBias >= 0.20f && nextSeq > maxOf(3, currentSeqMax)) {
+                reverseOrderArrows[bestIdx] = oldArrow
+              } else {
+                if (hardBias >= 0.20f) currentSeqMax = nextSeq
+                if (bestIsHeadExt) {
+                  reverseRays[bestIdx].remove(gap)
+                  rayInfluence[gap.x][gap.y] = (rayInfluence[gap.x][gap.y] - 1).coerceAtLeast(0)
+                  if (!isBlockedByLater[bestIdx]) {
+                    unblockedRayInfluence[gap.x][gap.y] = (unblockedRayInfluence[gap.x][gap.y] - 1).coerceAtLeast(0)
+                  }
+                  rayWaiters[gap.x][gap.y].remove(bestIdx)
+                  headDirAt[oldArrow.head.x][oldArrow.head.y] = -1
+                  headDirAt[gap.x][gap.y] = oldArrow.direction.ordinal
+                }
+                occupiedByOrder[x][y] = bestIdx
+                markWaitersBlockedAt(gap)
+                filledCells++
+                absorbedAny = true
+              }
             }
           }
         }
@@ -1217,7 +1529,7 @@ object PuzzleGenerator {
           val ray = reverseRays[i]
           var spliced = false
           var segIdx = 0
-          while (segIdx < cells.size - 1 && !spliced) {
+          while (segIdx < cells.size - 2 && !spliced) {
             val a = cells[segIdx]
             val b = cells[segIdx + 1]
             for (d in Direction.entries) {
@@ -1236,6 +1548,12 @@ object PuzzleGenerator {
               newCells.add(g2)
               for (k in (segIdx + 1) until cells.size) newCells.add(cells[k])
               reverseOrderArrows[i] = arrow.copy(cells = newCells)
+              val nextSeq = if (hardBias >= 0.20f) computeCurrentSeqMax() else 0
+              if (hardBias >= 0.20f && nextSeq > maxOf(3, currentSeqMax)) {
+                reverseOrderArrows[i] = arrow
+                continue
+              }
+              if (hardBias >= 0.20f) currentSeqMax = nextSeq
               occupiedByOrder[g1.x][g1.y] = i
               occupiedByOrder[g2.x][g2.y] = i
               markWaitersBlockedAt(g1)
@@ -1256,6 +1574,7 @@ object PuzzleGenerator {
       targetMaxLen: Int,
       allowBoundaryExits: Boolean = false,
       requireLock: Boolean = false,
+      allowSeqBump: Boolean = false,
     ): Boolean {
       data class HeadCandidate(val head: GridPoint, val dir: Direction, val emptyOnRay: Int, val score: Int)
       val candidates = ArrayList<HeadCandidate>(256)
@@ -1263,7 +1582,7 @@ object PuzzleGenerator {
       val maxDirCount = dirCounts.maxOrNull() ?: 0
       val shuffledDirs = Direction.entries.shuffled(rng)
       val earlyPhase = filledCells < (totalActive * 0.88f).toInt()
-      val excessUnblocked = (unblockedCount - 2).coerceAtLeast(0)
+      val excessUnblocked = (unblockedCount - 1).coerceAtLeast(0)
 
       for (x in 0 until cols) {
         for (y in 0 until rows) {
@@ -1319,11 +1638,13 @@ object PuzzleGenerator {
               -(38 * hardBias).toInt()
             }
 
-            val lockMult = 1800f + excessUnblocked * 950f
+            val lockMult = 2200f + excessUnblocked * 1200f
             val unblockedLockScore = if (distinctUnblockedHits > 0) {
-              (distinctUnblockedHits * lockMult * hardBias).toInt()
+              (distinctUnblockedHits.coerceAtMost(2) * lockMult * hardBias).toInt()
             } else if (unblockedCount >= 2 && hardBias >= 0.45f) {
-              -(1200 + excessUnblocked * 1600)
+              -(3500 + excessUnblocked * 2400)
+            } else if (unblockedCount >= 1 && hardBias >= 0.65f) {
+              -1600
             } else {
               0
             }
@@ -1345,10 +1666,10 @@ object PuzzleGenerator {
 
             var localDiversity = 0
             if (useLocalDiversity && targetMinLen > 2) {
-              val minNx = (x - 2).coerceAtLeast(0)
-              val maxNx = (x + 2).coerceAtMost(cols - 1)
-              val minNy = (y - 2).coerceAtLeast(0)
-              val maxNy = (y + 2).coerceAtMost(rows - 1)
+              val minNx = (x - 1).coerceAtLeast(0)
+              val maxNx = (x + 1).coerceAtMost(cols - 1)
+              val minNy = (y - 1).coerceAtLeast(0)
+              val maxNy = (y + 1).coerceAtMost(rows - 1)
               for (nx in minNx..maxNx) {
                 for (ny in minNy..maxNy) {
                   val nDir = headDirAt[nx][ny]
@@ -1372,9 +1693,17 @@ object PuzzleGenerator {
       if (candidates.isEmpty()) return false
       candidates.sortByDescending { it.score }
 
-      val topPool = minOf(candidates.size, if (targetMinLen <= 2) 6 else 4)
+      var bestFallbackSeq = Int.MAX_VALUE
+      var bestFallbackCells: List<GridPoint>? = null
+      var bestFallbackDir: Direction = Direction.RIGHT
+      var bestFallbackHead = GridPoint(0, 0)
+      var bestFallbackForbidden: MutableSet<GridPoint>? = null
+      var validSnakesTested = 0
+
+      val topPool = minOf(candidates.size, if (targetMinLen <= 2) 5 else 4)
+      val maxScan = minOf(candidates.size, if (requireLock) 34 else 44)
       val attemptOrder = (0 until topPool).shuffled(rng) +
-        (topPool until candidates.size)
+        (topPool until maxScan)
       for (idx in attemptOrder) {
         val cand = candidates[idx]
         val forbidden = rayCells(cand.head, cand.dir)
@@ -1412,7 +1741,7 @@ object PuzzleGenerator {
           var bestDir = prevStepDir
           var bestWeight = Int.MIN_VALUE
 
-          for (stepDir in Direction.entries.shuffled(rng)) {
+          for (stepDir in DIR_PERMS[rng.nextInt(24)]) {
             val next = tip + stepDir
             if (next.x !in 0 until cols || next.y !in 0 until rows) continue
             if (!isActive[next.x][next.y] || occupiedByOrder[next.x][next.y] != -1 || next in localVisited || next in forbidden) continue
@@ -1427,13 +1756,14 @@ object PuzzleGenerator {
               }
             }
             if (newUnblockedHits > 0) {
-              val allowMoreBundles = blockedByBody.size < 2 || unblockedCount - blockedByBody.size >= 3
-              val unblockedBodyWeight = if (allowMoreBundles) {
-                if (isIrregularShape) 1600 else 2200
-              } else {
-                120
+              weight += when {
+                blockedByBody.size >= 3 -> -4000 * newUnblockedHits
+                blockedByBody.size == 2 && unblockedCount < 3 -> -3500 * newUnblockedHits
+                blockedByBody.size == 2 && unblockedCount >= 3 -> (1800 * hardBias).toInt()
+                blockedByBody.size == 1 && unblockedCount >= 2 -> (2400 * hardBias).toInt()
+                blockedByBody.size == 1 -> -1200 * newUnblockedHits
+                else -> (2400 * hardBias).toInt()
               }
-              weight += (unblockedBodyWeight * hardBias).toInt() * newUnblockedHits.coerceAtMost(3)
             }
             if (rayInfluence[next.x][next.y] > 0) {
               weight += dependencyWeight * rayInfluence[next.x][next.y].coerceAtMost(5)
@@ -1497,30 +1827,70 @@ object PuzzleGenerator {
 
         if (body.size >= effectiveMin && (!requireLock || blockedByBody.isNotEmpty())) {
           val cells = body.reversed()
-          for (c in cells) {
-            occupiedByOrder[c.x][c.y] = orderIdx
-            markWaitersBlockedAt(c)
+          val trialArrow = Arrow(id = orderIdx + 1, cells = cells, direction = cand.dir)
+          val trialSeq = if (hardBias >= 0.20f && reverseOrderArrows.size >= 3) {
+            computeCurrentSeqMax(extraTailArrow = trialArrow)
+          } else {
+            1
           }
-          isBlockedByLater.add(false)
-          unblockedCount++
-          for (rCell in forbidden) {
-            rayInfluence[rCell.x][rCell.y]++
-            unblockedRayInfluence[rCell.x][rCell.y]++
-            rayWaiters[rCell.x][rCell.y].add(orderIdx)
+          val seqLimit = maxOf(3, currentSeqMax)
+          if (trialSeq <= seqLimit) {
+            currentSeqMax = maxOf(currentSeqMax, trialSeq)
+            for (c in cells) {
+              occupiedByOrder[c.x][c.y] = orderIdx
+              markWaitersBlockedAt(c)
+            }
+            isBlockedByLater.add(false)
+            unblockedCount++
+            for (rCell in forbidden) {
+              rayInfluence[rCell.x][rCell.y]++
+              unblockedRayInfluence[rCell.x][rCell.y]++
+              rayWaiters[rCell.x][rCell.y].add(orderIdx)
+            }
+            dirCounts[cand.dir.ordinal]++
+            headDirAt[cand.head.x][cand.head.y] = cand.dir.ordinal
+            reverseOrderArrows.add(trialArrow)
+            reverseRays.add(forbidden)
+            filledCells += cells.size
+            return true
+          } else {
+            validSnakesTested++
+            if (trialSeq < bestFallbackSeq) {
+              bestFallbackSeq = trialSeq
+              bestFallbackCells = cells
+              bestFallbackDir = cand.dir
+              bestFallbackHead = cand.head
+              bestFallbackForbidden = forbidden
+            }
+            if (validSnakesTested >= 18) break
           }
-          dirCounts[cand.dir.ordinal]++
-          headDirAt[cand.head.x][cand.head.y] = cand.dir.ordinal
-          reverseOrderArrows.add(
-            Arrow(
-              id = orderIdx + 1,
-              cells = cells,
-              direction = cand.dir,
-            )
-          )
-          reverseRays.add(forbidden)
-          filledCells += cells.size
-          return true
         }
+      }
+      val allowFallbackSeqViolation = allowSeqBump &&
+        !allowBoundaryExits &&
+        filledCells < (totalActive * 0.85f).toInt() &&
+        bestFallbackSeq <= 4
+      if (allowFallbackSeqViolation && bestFallbackCells != null) {
+        currentSeqMax = maxOf(currentSeqMax, bestFallbackSeq)
+        val cells = bestFallbackCells
+        val forbidden = bestFallbackForbidden!!
+        for (c in cells) {
+          occupiedByOrder[c.x][c.y] = orderIdx
+          markWaitersBlockedAt(c)
+        }
+        isBlockedByLater.add(false)
+        unblockedCount++
+        for (rCell in forbidden) {
+          rayInfluence[rCell.x][rCell.y]++
+          unblockedRayInfluence[rCell.x][rCell.y]++
+          rayWaiters[rCell.x][rCell.y].add(orderIdx)
+        }
+        dirCounts[bestFallbackDir.ordinal]++
+        headDirAt[bestFallbackHead.x][bestFallbackHead.y] = bestFallbackDir.ordinal
+        reverseOrderArrows.add(Arrow(id = orderIdx + 1, cells = cells, direction = bestFallbackDir))
+        reverseRays.add(forbidden)
+        filledCells += cells.size
+        return true
       }
       return false
     }
@@ -1543,6 +1913,23 @@ object PuzzleGenerator {
       val candidates = ArrayList<LockedHeadCandidate>(128)
       val shuffledDirs = Direction.entries.shuffled(rng)
       val maxDirCount = dirCounts.maxOrNull() ?: 0
+      // Precompute how many arrows each arrow solely unlocks (min blocker > i in reverse order)
+      val unlockLoad = IntArray(reverseOrderArrows.size)
+      for (i in reverseOrderArrows.indices) {
+        val a = reverseOrderArrows[i]
+        var cur = a.head + a.direction
+        var minBlocker = Int.MAX_VALUE
+        while (cur.x in 0 until cols && cur.y in 0 until rows) {
+          val occ = occupiedByOrder[cur.x][cur.y]
+          if (occ > i && occ < minBlocker) {
+            minBlocker = occ
+          }
+          cur += a.direction
+        }
+        if (minBlocker != Int.MAX_VALUE) {
+          unlockLoad[minBlocker]++
+        }
+      }
 
       for (x in 0 until cols) {
         for (y in 0 until rows) {
@@ -1578,8 +1965,10 @@ object PuzzleGenerator {
               if (w <= minHitIdx && !isBlockedByLater[w]) unblockedBeforeMin++
             }
 
+            val existingUnlockLoad = unlockLoad[minHitIdx]
             val dirBonus = (maxDirCount - dirCounts[dir.ordinal]) * 80
-            val score = unblockedBeforeMin * 900 + dirBonus + (minHitIdx - maxWaiter) * 8 + rng.nextInt(15)
+            val score = unblockedBeforeMin * 1600 + dirBonus + (minHitIdx - maxWaiter) * 8 -
+              existingUnlockLoad * 4500 + rng.nextInt(15)
             candidates.add(LockedHeadCandidate(head, dir, minHitIdx, maxWaiter, score))
           }
         }
@@ -1588,7 +1977,7 @@ object PuzzleGenerator {
       if (candidates.isEmpty()) return false
       candidates.sortByDescending { it.score }
 
-      for (cand in candidates) {
+      for (cand in candidates.take(28)) {
         val forbidden = rayCells(cand.head, cand.dir)
         val neck = cand.head + cand.dir.opposite()
         if (neck in forbidden) continue
@@ -1608,7 +1997,7 @@ object PuzzleGenerator {
           var bestDir = prevStepDir
           var bestWeight = Int.MIN_VALUE
 
-          for (stepDir in Direction.entries.shuffled(rng)) {
+          for (stepDir in DIR_PERMS[rng.nextInt(24)]) {
             val next = tip + stepDir
             if (next.x !in 0 until cols || next.y !in 0 until rows) continue
             if (!isActive[next.x][next.y] || occupiedByOrder[next.x][next.y] != -1 || next in localVisited || next in forbidden) continue
@@ -1644,14 +2033,21 @@ object PuzzleGenerator {
         if (body.size >= effectiveMin) {
           val insertPos = cand.minHitIdx
           val cells = body.reversed()
-          reverseOrderArrows.add(
-            insertPos,
-            Arrow(
-              id = reverseOrderArrows.size + 1,
-              cells = cells,
-              direction = cand.dir,
-            )
+          val trialArrow = Arrow(
+            id = reverseOrderArrows.size + 1,
+            cells = cells,
+            direction = cand.dir,
           )
+          val trialSeq = if (hardBias >= 0.20f) {
+            computeCurrentSeqMax(insertPos = insertPos, insertArrow = trialArrow)
+          } else {
+            1
+          }
+          if (hardBias >= 0.20f && trialSeq > maxOf(3, currentSeqMax)) {
+            continue
+          }
+          currentSeqMax = maxOf(currentSeqMax, trialSeq)
+          reverseOrderArrows.add(insertPos, trialArrow)
           reverseRays.add(insertPos, forbidden)
           rebuildOrderTracking()
           return true
@@ -1660,13 +2056,27 @@ object PuzzleGenerator {
       return false
     }
 
+    var pocketFailedMinLen = Int.MAX_VALUE
+    fun tryPocketCached(tMin: Int, tMax: Int): Boolean {
+      if (tMin >= pocketFailedMinLen) return false
+      val ok = tryInsertLockedPocketArrow(tMin, tMax)
+      if (ok) {
+        pocketFailedMinLen = Int.MAX_VALUE
+      } else {
+        pocketFailedMinLen = minOf(pocketFailedMinLen, tMin)
+      }
+      return ok
+    }
+
     var stalls = 0
     while (filledCells < (totalActive * targetFill).toInt() && stalls < 16) {
       val effectiveMinStep = if (stalls >= 6) minOf(minLen, 3) else minLen
-      val mustLock = unblockedCount >= 3 && stalls < 10 && hardBias >= 0.45f
-      if (tryPlaceOne(effectiveMinStep, maxLen, requireLock = mustLock) ||
-        (mustLock && tryInsertLockedPocketArrow(minOf(effectiveMinStep, 4), maxLen))
-      ) {
+      val preferSingleChain = unblockedCount >= 1 && stalls < 5 && hardBias >= 0.45f
+      val mustLock = preferSingleChain || (unblockedCount >= 2 && stalls < 10 && hardBias >= 0.45f)
+      if (tryPlaceOne(effectiveMinStep, maxLen, requireLock = mustLock, allowSeqBump = stalls >= 8)) {
+        pocketFailedMinLen = Int.MAX_VALUE
+        stalls = 0
+      } else if (unblockedCount >= 2 && mustLock && tryPocketCached(minOf(effectiveMinStep, 4), maxLen)) {
         stalls = 0
       } else {
         stalls++
@@ -1675,31 +2085,37 @@ object PuzzleGenerator {
 
     // Absorb leftover pockets into existing snakes FIRST to create longer, twistier puzzles
     runGapAbsorptionSweep()
+    pocketFailedMinLen = Int.MAX_VALUE
 
-    // Medium fill: keep unblockedCount <= 3 via locked DAG-insertions before allowing normal placement
+    // Medium fill: keep unblockedCount <= 2 via locked DAG-insertions before allowing normal placement
     var medStalls = 0
     while (filledCells < totalActive && medStalls < 14) {
-      val placedLocked = if (unblockedCount >= 2 || rng.nextFloat() < 0.75f) {
-        tryInsertLockedPocketArrow(minOf(3, maxLen), minOf(10, maxLen))
+      val placedLocked = if (unblockedCount >= 2 || rng.nextFloat() < 0.78f) {
+        tryPocketCached(minOf(3, maxLen), minOf(10, maxLen))
       } else {
         false
       }
-      val canPlaceNormal = unblockedCount < 3 || medStalls >= 10
-      if (placedLocked || (canPlaceNormal && tryPlaceOne(minOf(3, maxLen), minOf(10, maxLen)))) {
+      if (placedLocked) {
         medStalls = 0
       } else {
-        medStalls++
+        val canPlaceNormal = unblockedCount < 2 || (medStalls >= 12 && unblockedCount < 3)
+        if (canPlaceNormal && tryPlaceOne(minOf(3, maxLen), minOf(10, maxLen))) {
+          pocketFailedMinLen = Int.MAX_VALUE
+          medStalls = 0
+        } else {
+          medStalls++
+        }
       }
     }
 
-    // Micro fill: strictly prefer DAG-locked pocket insertions so leftover gaps do NOT spawn free exits!
+    // Micro fill: strictly prefer DAG-locked pocket insertions; only allow boundary exit when unblockedCount < 2
     var microStalls = 0
-    while (filledCells < totalActive && microStalls < 36) {
-      val placedLocked = tryInsertLockedPocketArrow(2, minOf(7, maxLen))
+    while (filledCells < totalActive && microStalls < 24) {
+      val placedLocked = tryPocketCached(2, minOf(7, maxLen))
       if (placedLocked) {
         microStalls = 0
-        runGapAbsorptionSweep()
-      } else if (tryPlaceOne(2, minOf(6, maxLen), allowBoundaryExits = true)) {
+      } else if (unblockedCount < 2 && tryPlaceOne(2, minOf(6, maxLen), allowBoundaryExits = true)) {
+        pocketFailedMinLen = Int.MAX_VALUE
         microStalls = 0
       } else {
         microStalls++
@@ -1712,7 +2128,10 @@ object PuzzleGenerator {
       arrow.copy(id = index + 1)
     }
 
-    return if (finalArrows.isNotEmpty() && canSolveAll(finalArrows, cols, rows)) {
+    return if (finalArrows.isNotEmpty() &&
+      isValidArrowGeometry(finalArrows, cols, rows) &&
+      canSolveAll(finalArrows, cols, rows)
+    ) {
       finalArrows
     } else {
       createLevel2().arrows

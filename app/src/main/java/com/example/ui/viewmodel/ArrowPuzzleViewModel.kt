@@ -94,6 +94,7 @@ class ArrowPuzzleViewModel(
 
   private var timerJob: Job? = null
   private var praiseJob: Job? = null
+  private var prewarmJob: Job? = null
 
   init {
     viewModelScope.launch {
@@ -102,6 +103,20 @@ class ArrowPuzzleViewModel(
       if (saved != null && !saved.tutorialSeen && saved.highestLevelCompleted == 0) {
         _shouldAutoLaunchTutorial.value = true
       }
+      val startLvl = (saved?.currentLevel ?: 1).coerceAtLeast(1)
+      val todayKey = todayDateKey()
+      val todayTitle = formatDateTitle(todayKey)
+      launch(Dispatchers.Default) {
+        PuzzleGenerator.prewarmDailyChallenge(todayKey, todayTitle)
+        PuzzleGenerator.prewarmLevel(startLvl)
+      }
+    }
+  }
+
+  fun prewarmDailyChallenge(dateKey: String, displayTitle: String) {
+    prewarmJob?.cancel()
+    prewarmJob = viewModelScope.launch(Dispatchers.Default) {
+      PuzzleGenerator.prewarmDailyChallenge(dateKey, displayTitle)
     }
   }
 
@@ -294,12 +309,18 @@ class ArrowPuzzleViewModel(
   override fun onCleared() {
     timerJob?.cancel()
     praiseJob?.cancel()
+    prewarmJob?.cancel()
     soundManager.release()
     super.onCleared()
   }
 
   private fun handleLevelVictory(level: PuzzleLevel, mistakesMade: Int, elapsedSeconds: Int) {
     timerJob?.cancel()
+    if (!level.isDailyChallenge) {
+      viewModelScope.launch(Dispatchers.Default) {
+        PuzzleGenerator.prewarmLevel(level.levelNumber + 1)
+      }
+    }
     viewModelScope.launch {
       delay(300)
       if (progress.value.soundEnabled) {

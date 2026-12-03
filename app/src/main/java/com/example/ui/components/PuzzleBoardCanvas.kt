@@ -136,6 +136,14 @@ fun PuzzleBoardCanvas(
     }
   }
 
+  val tutorialHighlightId = remember(showTutorialHand, remainingArrows, level.levelNumber, level.cols, level.rows) {
+    if (showTutorialHand && level.levelNumber == 1) {
+      PuzzleGenerator.findSolvableArrowId(remainingArrows, level.cols, level.rows)
+    } else {
+      null
+    }
+  }
+
   Box(modifier = modifier.fillMaxSize()) {
     Canvas(
       modifier = Modifier
@@ -258,7 +266,7 @@ fun PuzzleBoardCanvas(
       )
 
       // 1. Clean circular grid dots matching reference
-      val dotRadius = (metrics.cellSize * 0.085f).coerceIn(1.6.dp.toPx(), 3.8.dp.toPx())
+      val dotRadius = (metrics.cellSize * 0.085f).coerceIn(0.65.dp.toPx(), 3.6.dp.toPx())
       val dotColor = boardColors.gridDot
       for (x in 0 until level.cols) {
         for (y in 0 until level.rows) {
@@ -274,13 +282,14 @@ fun PuzzleBoardCanvas(
         }
       }
 
-      val strokeWidth = (metrics.cellSize * 0.125f).coerceIn(2.2.dp.toPx(), 6.dp.toPx())
+      val strokeWidth = (metrics.cellSize * 0.135f).coerceIn(0.9.dp.toPx(), 5.5.dp.toPx())
       val exitTrackExtension = maxOf(size.width, size.height) * 1.25f
 
-      // 2. Remaining arrows (idle, hinted, or blocked-snake recoil)
+      // 2. Remaining arrows (idle, hinted, tutorial-guided, or blocked-snake recoil)
       for (arrow in remainingArrows) {
         val isBlocked = blockedState?.arrowId == arrow.id
         val isHinted = hintedArrowId == arrow.id
+        val isTutorialHighlighted = !isBlocked && !isHinted && tutorialHighlightId == arrow.id
 
         val snakeAdvancePx = if (isBlocked) {
           sin(blockedRecoil.value * PI).toFloat() * metrics.cellSize * 0.28f
@@ -291,6 +300,7 @@ fun PuzzleBoardCanvas(
         val color = when {
           isBlocked -> boardColors.arrowBlocked
           isHinted -> boardColors.arrowHint
+          isTutorialHighlighted -> boardColors.arrowFly
           else -> boardColors.arrowInk
         }
 
@@ -300,6 +310,15 @@ fun PuzzleBoardCanvas(
             metrics = metrics,
             color = boardColors.arrowHint.copy(alpha = 0.26f * hintPulse),
             strokeWidth = strokeWidth * 2.2f,
+            advancePx = snakeAdvancePx,
+            trackExtensionPx = exitTrackExtension,
+          )
+        } else if (isTutorialHighlighted) {
+          drawSnakeArrow(
+            arrow = arrow,
+            metrics = metrics,
+            color = boardColors.arrowFly.copy(alpha = 0.22f * hintPulse),
+            strokeWidth = strokeWidth * 2.1f,
             advancePx = snakeAdvancePx,
             trackExtensionPx = exitTrackExtension,
           )
@@ -577,8 +596,8 @@ private fun DrawScope.drawSnakeArrow(
   val perpX = -hDirY
   val perpY = hDirX
 
-  val headLength = maxOf(metrics.cellSize * 0.34f, strokeWidth * 2.25f)
-  val headHalfWidth = maxOf(metrics.cellSize * 0.21f, strokeWidth * 1.48f)
+  val headLength = maxOf(metrics.cellSize * 0.34f, strokeWidth * 2.15f)
+  val headHalfWidth = maxOf(metrics.cellSize * 0.21f, strokeWidth * 1.45f)
 
   val tip = Offset(
     headPt.x + hDirX * (headLength * 0.52f),
@@ -590,28 +609,30 @@ private fun DrawScope.drawSnakeArrow(
   )
 
   // End the shaft inside the arrowhead so round cap never protrudes beyond the tip
-  val shaftStopS = (headS - headLength * 0.22f).coerceAtLeast(tailS + 0.01f)
-  val (shaftEndPt, _) = sampleAt(shaftStopS)
+  val shaftStopS = headS - headLength * 0.22f
+  if (shaftStopS > tailS + 0.01f) {
+    val (shaftEndPt, _) = sampleAt(shaftStopS)
 
-  val path = Path()
-  path.moveTo(startPt.x, startPt.y)
-  for (i in 1 until trackPts.size) {
-    val d = cumDist[i]
-    if (d > tailS && d < shaftStopS) {
-      path.lineTo(trackPts[i].x, trackPts[i].y)
+    val path = Path()
+    path.moveTo(startPt.x, startPt.y)
+    for (i in 1 until trackPts.size) {
+      val d = cumDist[i]
+      if (d > tailS && d < shaftStopS) {
+        path.lineTo(trackPts[i].x, trackPts[i].y)
+      }
     }
-  }
-  path.lineTo(shaftEndPt.x, shaftEndPt.y)
+    path.lineTo(shaftEndPt.x, shaftEndPt.y)
 
-  drawPath(
-    path = path,
-    color = color,
-    style = Stroke(
-      width = strokeWidth,
-      cap = StrokeCap.Round,
-      join = StrokeJoin.Round,
-    ),
-  )
+    drawPath(
+      path = path,
+      color = color,
+      style = Stroke(
+        width = strokeWidth,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+      ),
+    )
+  }
 
   val headPath = Path().apply {
     moveTo(tip.x, tip.y)

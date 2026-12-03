@@ -261,6 +261,7 @@ private fun ArrowPuzzleApp(
                 viewModel.startDailyChallenge(dateKey, title)
                 navController.navigate(Routes.GAME)
               },
+              onPrewarmDaily = viewModel::prewarmDailyChallenge,
             )
           }
 

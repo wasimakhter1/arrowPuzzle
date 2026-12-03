@@ -106,7 +106,7 @@ fun HowToPlayScreen(
         icon = Icons.Rounded.Lightbulb,
         iconTint = GoldStar,
         title = "3. Use Hints Anytime",
-        description = "Stuck on a dense spiral maze? Tap the lightbulb icon in the top bar to highlight an arrow that is guaranteed to escape right now.",
+        description = "Stuck on a dense spiral maze? Tap the lightbulb button at the bottom of the screen to highlight an arrow that can escape right now.",
       )
       RuleCard(
         icon = Icons.Rounded.Pinch,

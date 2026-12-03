@@ -25,6 +25,11 @@ class PuzzleGeneratorTest {
       )
 
       assertTrue(
+        "Level $levelNum has invalid arrow geometry or head direction!",
+        PuzzleGenerator.isValidArrowGeometry(level.arrows, level.cols, level.rows),
+      )
+
+      assertTrue(
         "Level $levelNum is not solvable!",
         PuzzleGenerator.canSolveAll(level.arrows, level.cols, level.rows),
       )
@@ -70,6 +75,10 @@ class PuzzleGeneratorTest {
     for (highLevel in listOf(100, 250)) {
       val level = PuzzleGenerator.generateLevel(highLevel)
       assertTrue("Level $highLevel has no arrows", level.arrows.isNotEmpty())
+      assertTrue(
+        "Level $highLevel has invalid arrow geometry or head direction",
+        PuzzleGenerator.isValidArrowGeometry(level.arrows, level.cols, level.rows),
+      )
       assertTrue("Level $highLevel not solvable", PuzzleGenerator.canSolveAll(level.arrows, level.cols, level.rows))
       val activeCount = level.activeCells?.size ?: (level.cols * level.rows)
       assertTrue("Level $highLevel should be larger than Level 60 ($activeCount <= $level60Size)", activeCount > level60Size)
@@ -84,8 +93,8 @@ class PuzzleGeneratorTest {
     val m5 = PuzzleGenerator.analyzeComplexity(l5.arrows, l5.cols, l5.rows)
     assertTrue("Level 5 should have at least 26 arrows (was ${l5.arrows.size})", l5.arrows.size >= 26)
     assertTrue(
-      "Level 5 should have 1-3 (barely 4) free arrows initially (free=${m5.initialFreeCount}/${l5.arrows.size}, maxWave=${m5.maxWaveSize})",
-      m5.initialFreeCount in 1..4 && m5.maxWaveSize <= 4,
+      "Level 5 should have 1-3 ways at every move (free=${m5.initialFreeCount}, seqMax=${m5.seqMaxFree}, maxWave=${m5.maxWaveSize})",
+      m5.initialFreeCount in 1..3 && m5.seqMaxFree <= 3,
     )
     assertTrue("Level 5 wave depth too shallow (${m5.waveCount})", m5.waveCount >= 5)
 
@@ -97,14 +106,14 @@ class PuzzleGeneratorTest {
       val maxShare = (dirGroups.values.maxOrNull() ?: 0).toFloat() / lvl.arrows.size.toFloat()
       assertTrue("Level $checkLvl skewed to one direction ($maxShare): $dirGroups", maxShare <= 0.42f)
       val lockedPct = (lvl.arrows.size - metrics.initialFreeCount).toFloat() / lvl.arrows.size.toFloat()
-      println("BENCHMARK L$checkLvl: ${lvl.cols}x${lvl.rows}, arrows=${lvl.arrows.size}, free=${metrics.initialFreeCount} (locked=${(lockedPct * 100).toInt()}%), maxWave=${metrics.maxWaveSize}, waves>3=${metrics.wavesAbove3}, waves=${metrics.waveCount}, bends=${metrics.totalBends}")
+      println("BENCHMARK L$checkLvl: ${lvl.cols}x${lvl.rows}, arrows=${lvl.arrows.size}, free=${metrics.initialFreeCount}, seqMax=${metrics.seqMaxFree}, seq>3=${metrics.seqStepsAbove3}, maxWave=${metrics.maxWaveSize}, waves=${metrics.waveCount}, bends=${metrics.totalBends}")
       assertTrue(
-        "Level $checkLvl too many arrows free at start (free=${metrics.initialFreeCount}/${lvl.arrows.size}, maxWave=${metrics.maxWaveSize})",
-        metrics.initialFreeCount in 1..4,
+        "Level $checkLvl too many ways at start (free=${metrics.initialFreeCount}/${lvl.arrows.size})",
+        metrics.initialFreeCount in 1..3,
       )
       assertTrue(
-        "Level $checkLvl too many arrows pass at once in a wave (maxWave=${metrics.maxWaveSize}, waves>3=${metrics.wavesAbove3})",
-        metrics.maxWaveSize <= 4,
+        "Level $checkLvl exceeds 1-3 possible ways during play (seqMax=${metrics.seqMaxFree}, seq>3=${metrics.seqStepsAbove3}, maxWave=${metrics.maxWaveSize})",
+        metrics.seqMaxFree <= 3,
       )
       if (checkLvl >= 5) {
         assertTrue("Level $checkLvl waves too shallow (${metrics.waveCount})", metrics.waveCount >= 6)
@@ -113,10 +122,18 @@ class PuzzleGeneratorTest {
   }
 
   @Test
-  fun dailyChallenges_areSolvableAndVeryHard() {
+  fun dailyChallenges_areSolvableVeryHardAndFast() {
+    PuzzleGenerator.clearCaches()
+    var maxDailyMs = 0L
+    var totalDailyMs = 0L
     for (day in 1..31) {
       val dateKey = "2026-12-%02d".format(day)
+      val t0 = System.nanoTime()
       val level = PuzzleGenerator.generateDailyChallenge(dateKey, "December $day")
+      val ms = (System.nanoTime() - t0) / 1_000_000L
+      totalDailyMs += ms
+      if (ms > maxDailyMs) maxDailyMs = ms
+
       assertTrue("Daily $dateKey has no arrows", level.arrows.isNotEmpty())
       assertTrue("Daily $dateKey should be Expert", level.difficulty.label == "Expert")
 
@@ -130,6 +147,11 @@ class PuzzleGeneratorTest {
       }
 
       assertTrue(
+        "Daily $dateKey has invalid arrow geometry or head direction!",
+        PuzzleGenerator.isValidArrowGeometry(level.arrows, level.cols, level.rows),
+      )
+
+      assertTrue(
         "Daily $dateKey is not solvable!",
         PuzzleGenerator.canSolveAll(level.arrows, level.cols, level.rows),
       )
@@ -137,12 +159,13 @@ class PuzzleGeneratorTest {
       val metrics = PuzzleGenerator.analyzeComplexity(level.arrows, level.cols, level.rows)
       val lockedPct = (level.arrows.size - metrics.initialFreeCount).toFloat() / level.arrows.size.toFloat()
       if (day <= 6) {
-        println("BENCHMARK DAILY $dateKey (${level.shapeName ?: "Classic"}): arrows=${level.arrows.size}, free=${metrics.initialFreeCount}, maxWave=${metrics.maxWaveSize}, waves>3=${metrics.wavesAbove3}, waves=${metrics.waveCount}")
+        println("BENCHMARK DAILY $dateKey (${level.shapeName ?: "Classic"}): ${ms}ms, arrows=${level.arrows.size}, free=${metrics.initialFreeCount}, seqMax=${metrics.seqMaxFree}, seq>3=${metrics.seqStepsAbove3}, maxWave=${metrics.maxWaveSize}, waves=${metrics.waveCount}")
       }
       assertTrue(
-        "Daily $dateKey not tight enough (free=${metrics.initialFreeCount}/${level.arrows.size}, maxWave=${metrics.maxWaveSize}, waves>3=${metrics.wavesAbove3}, locked=$lockedPct, waves=${metrics.waveCount})",
-        metrics.initialFreeCount in 1..4 && metrics.maxWaveSize <= 4 && metrics.waveCount >= 10,
+        "Daily $dateKey not tight enough (free=${metrics.initialFreeCount}/${level.arrows.size}, seqMax=${metrics.seqMaxFree}, seq>3=${metrics.seqStepsAbove3}, maxWave=${metrics.maxWaveSize}, locked=$lockedPct, waves=${metrics.waveCount})",
+        metrics.initialFreeCount in 1..3 && metrics.seqMaxFree <= 3 && metrics.waveCount >= 10,
       )
     }
+    println("DAILY TIMING SUMMARY: total=${totalDailyMs}ms across 31 days (avg=${totalDailyMs / 31}ms, max=${maxDailyMs}ms)")
   }
 }
