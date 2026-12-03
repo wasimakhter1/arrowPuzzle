@@ -84,12 +84,12 @@ class PuzzleGeneratorTest {
     val m5 = PuzzleGenerator.analyzeComplexity(l5.arrows, l5.cols, l5.rows)
     assertTrue("Level 5 should have at least 26 arrows (was ${l5.arrows.size})", l5.arrows.size >= 26)
     assertTrue(
-      "Level 5 should have very few free arrows initially (free=${m5.initialFreeCount}/${l5.arrows.size}, waves=${m5.waveCount})",
-      m5.initialFreeCount <= (l5.arrows.size * 0.25f).toInt().coerceAtLeast(4),
+      "Level 5 should have 1-3 (barely 4) free arrows initially (free=${m5.initialFreeCount}/${l5.arrows.size}, maxWave=${m5.maxWaveSize})",
+      m5.initialFreeCount in 1..4 && m5.maxWaveSize <= 4,
     )
     assertTrue("Level 5 wave depth too shallow (${m5.waveCount})", m5.waveCount >= 5)
 
-    for (checkLvl in listOf(5, 10, 20, 30, 50)) {
+    for (checkLvl in listOf(1, 2, 3, 5, 10, 20, 30, 50)) {
       val lvl = PuzzleGenerator.generateLevel(checkLvl)
       val metrics = PuzzleGenerator.analyzeComplexity(lvl.arrows, lvl.cols, lvl.rows)
       val dirGroups = lvl.arrows.groupingBy { it.direction }.eachCount()
@@ -97,12 +97,18 @@ class PuzzleGeneratorTest {
       val maxShare = (dirGroups.values.maxOrNull() ?: 0).toFloat() / lvl.arrows.size.toFloat()
       assertTrue("Level $checkLvl skewed to one direction ($maxShare): $dirGroups", maxShare <= 0.42f)
       val lockedPct = (lvl.arrows.size - metrics.initialFreeCount).toFloat() / lvl.arrows.size.toFloat()
-      println("BENCHMARK L$checkLvl: ${lvl.cols}x${lvl.rows}, arrows=${lvl.arrows.size}, free=${metrics.initialFreeCount} (locked=${(lockedPct * 100).toInt()}%), waves=${metrics.waveCount}, bends=${metrics.totalBends}")
+      println("BENCHMARK L$checkLvl: ${lvl.cols}x${lvl.rows}, arrows=${lvl.arrows.size}, free=${metrics.initialFreeCount} (locked=${(lockedPct * 100).toInt()}%), maxWave=${metrics.maxWaveSize}, waves>3=${metrics.wavesAbove3}, waves=${metrics.waveCount}, bends=${metrics.totalBends}")
       assertTrue(
-        "Level $checkLvl not locked enough (locked=$lockedPct, free=${metrics.initialFreeCount}/${lvl.arrows.size})",
-        lockedPct >= 0.78f,
+        "Level $checkLvl too many arrows free at start (free=${metrics.initialFreeCount}/${lvl.arrows.size}, maxWave=${metrics.maxWaveSize})",
+        metrics.initialFreeCount in 1..4,
       )
-      assertTrue("Level $checkLvl waves too shallow (${metrics.waveCount})", metrics.waveCount >= 6)
+      assertTrue(
+        "Level $checkLvl too many arrows pass at once in a wave (maxWave=${metrics.maxWaveSize}, waves>3=${metrics.wavesAbove3})",
+        metrics.maxWaveSize <= 4,
+      )
+      if (checkLvl >= 5) {
+        assertTrue("Level $checkLvl waves too shallow (${metrics.waveCount})", metrics.waveCount >= 6)
+      }
     }
   }
 
@@ -130,9 +136,12 @@ class PuzzleGeneratorTest {
 
       val metrics = PuzzleGenerator.analyzeComplexity(level.arrows, level.cols, level.rows)
       val lockedPct = (level.arrows.size - metrics.initialFreeCount).toFloat() / level.arrows.size.toFloat()
+      if (day <= 6) {
+        println("BENCHMARK DAILY $dateKey (${level.shapeName ?: "Classic"}): arrows=${level.arrows.size}, free=${metrics.initialFreeCount}, maxWave=${metrics.maxWaveSize}, waves>3=${metrics.wavesAbove3}, waves=${metrics.waveCount}")
+      }
       assertTrue(
-        "Daily $dateKey not hard enough (locked=$lockedPct, free=${metrics.initialFreeCount}/${level.arrows.size}, waves=${metrics.waveCount})",
-        lockedPct >= 0.78f && metrics.waveCount >= 7,
+        "Daily $dateKey not tight enough (free=${metrics.initialFreeCount}/${level.arrows.size}, maxWave=${metrics.maxWaveSize}, waves>3=${metrics.wavesAbove3}, locked=$lockedPct, waves=${metrics.waveCount})",
+        metrics.initialFreeCount in 1..4 && metrics.maxWaveSize <= 4 && metrics.waveCount >= 10,
       )
     }
   }
